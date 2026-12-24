@@ -80,12 +80,13 @@ class SynthEngine:
         Generate waveform from phase.
 
         Args:
-            phase: Phase values [0, 2π]
+            phase: Phase values, in radians (any number of cycles)
             waveform: Waveform type
 
         Returns:
             np.ndarray: Waveform samples [-1, 1]
         """
+        phase = np.mod(phase, 2 * np.pi)
         if waveform == Waveform.SINE:
             return np.sin(phase)
         elif waveform == Waveform.SAW:

@@ -16,7 +16,7 @@ from network_stream import NetworkConfig
 def test_network_config_defaults():
     """Test default configuration."""
     config = NetworkConfig()
-    assert config.host == '0.0.0.0'
+    assert config.host == '127.0.0.1'
     assert config.port == 5000
     assert config.buffer_size == 4096
 

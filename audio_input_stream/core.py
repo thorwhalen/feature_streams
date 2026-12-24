@@ -116,9 +116,16 @@ class AudioFeatureExtractor:
         return float(centroid)
 
     def _detect_pitch_aubio(self, audio_block: np.ndarray) -> tuple:
-        """Detect pitch using aubio."""
-        pitch = self.pitch_detector(audio_block.astype(np.float32))[0]
-        confidence = self.pitch_detector.get_confidence()
+        """Detect pitch using aubio, which takes hop_size samples at a time.
+
+        If the block is not a whole number of hops, its first samples are left out.
+        """
+        hop_size = self.config.hop_size
+        samples = audio_block.astype(np.float32)
+        pitch = confidence = 0.0
+        for start in range(len(samples) % hop_size, len(samples), hop_size):
+            pitch = self.pitch_detector(samples[start:start + hop_size])[0]
+            confidence = self.pitch_detector.get_confidence()
         return float(pitch), float(confidence)
 
     def _detect_pitch_basic(self, audio_block: np.ndarray) -> tuple:

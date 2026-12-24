@@ -43,7 +43,7 @@ synth_stream_consumer(network_stream)
 
 ```python
 NetworkConfig(
-    host='0.0.0.0',  # Server: 0.0.0.0 for all interfaces, Client: server IP
+    host='127.0.0.1',  # This machine only (default); '0.0.0.0' for all interfaces
     port=5000,        # Port number
     buffer_size=4096  # Socket buffer size
 )
@@ -56,10 +56,10 @@ NetworkConfig(
 **Machine A (with trackpad):**
 ```python
 from trackpad_stream import trackpad_stream
-from network_stream import stream_server
+from network_stream import stream_server, NetworkConfig
 
 print("Streaming trackpad data...")
-stream_server(trackpad_stream(), port=5000)
+stream_server(trackpad_stream(), NetworkConfig(host='0.0.0.0', port=5000))
 ```
 
 **Machine B (with audio output):**
@@ -84,9 +84,9 @@ synth_stream_consumer(network_to_synth())
 **Producer:**
 ```python
 from audio_input_stream import audio_input_stream
-from network_stream import stream_server
+from network_stream import stream_server, NetworkConfig
 
-stream_server(audio_input_stream(), port=5001)
+stream_server(audio_input_stream(), NetworkConfig(port=5001))
 ```
 
 **Consumer:**

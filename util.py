@@ -344,7 +344,8 @@ def merge_streams(
     Args:
         *streams: Variable number of stream iterators
         strategy: Merge strategy ('latest', 'combine')
-            - 'latest': Emit latest value from each stream
+            - 'latest': Emit each value when it arrives, until all streams end
+              (values are dropped while the consumer is too slow to take them)
             - 'combine': Combine all stream dicts into one
 
     Yields:
@@ -357,11 +358,12 @@ def merge_streams(
         ...     # item contains fields from both streams
         ...     pass
     """
-    from threading import Thread
+    from threading import Semaphore, Thread
     from queue import Queue, Empty
 
     # Queue for each stream
     queues = [Queue(maxsize=10) for _ in streams]
+    arrived = Semaphore(0)  # released for each item of any queue
     stop_event = Event()
 
     # Start thread for each stream
@@ -372,6 +374,7 @@ def merge_streams(
                     break
                 try:
                     queue.put(item, timeout=0.1)
+                    arrived.release()
                 except:
                     pass  # Queue full, drop item
         except:
@@ -384,6 +387,21 @@ def merge_streams(
         threads.append(thread)
 
     try:
+        # (the threads are looked at before the queues, so that no last item is missed)
+        while strategy == 'latest' and (
+            any(thread.is_alive() for thread in threads)
+            or any(not queue.empty() for queue in queues)
+        ):
+            arrived.acquire(timeout=0.01)
+            for queue in queues:
+                try:
+                    yield queue.get_nowait()
+                except Empty:
+                    pass
+
+        if strategy == 'latest':
+            return
+
         # Latest value from each stream
         latest_values = [None] * len(streams)
 
@@ -398,13 +416,7 @@ def merge_streams(
 
             # Emit merged result if we have at least one value
             if any(v is not None for v in latest_values):
-                if strategy == 'latest':
-                    # Yield the most recent update
-                    for v in reversed(latest_values):
-                        if v is not None:
-                            yield v
-                            break
-                elif strategy == 'combine':
+                if strategy == 'combine':
                     # Combine all dicts
                     merged = {'timestamp': timestamp()}
                     for v in latest_values:

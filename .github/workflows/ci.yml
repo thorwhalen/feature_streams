@@ -1,5 +1,5 @@
 name: Continuous Integration (Modern)
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 
 env:
   PROJECT_NAME: feature_streams
@@ -43,10 +43,11 @@ jobs:
           output-format: github
           # Ruff will read configuration from pyproject.toml
 
+      # Only the tests folder: the tests in the stream folders use the machine's devices
       - name: Run Tests
         uses: i2mint/wads/actions/run-tests@master
         with:
-          root-dir: ${{ env.PROJECT_NAME }}
+          root-dir: tests
           exclude: examples,scrap
           coverage: true
           pytest-args: -v --tb=short
@@ -78,6 +79,7 @@ jobs:
 
       - name: Report test results
         if: always()
+        shell: bash
         run: |
           if [ "${{ steps.test.outcome }}" == "failure" ]; then
             echo "::warning::Windows tests failed but workflow continues"
@@ -89,7 +91,8 @@ jobs:
 
   publish:
     name: Publish
-    if: "!contains(github.event.head_commit.message, '[skip ci]') && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')"
+    # The package has no release yet: the first one is made by hand (Actions, "Run workflow")
+    if: "github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')"
     needs: validation
     runs-on: ubuntu-latest
     strategy:

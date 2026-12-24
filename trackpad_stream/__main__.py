@@ -10,7 +10,7 @@ Usage:
 import argparse
 import sys
 from . import trackpad_stream, TrackpadConfig
-from ..util import record_stream
+from util import record_stream
 
 
 def main():

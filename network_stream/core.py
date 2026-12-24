@@ -18,7 +18,7 @@ from util import timestamp
 @dataclass
 class NetworkConfig:
     """Configuration for network streaming."""
-    host: str = '0.0.0.0'
+    host: str = '127.0.0.1'  # this machine only; '0.0.0.0' for all interfaces
     port: int = 5000
     buffer_size: int = 4096
 
