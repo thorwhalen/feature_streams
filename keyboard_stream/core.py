@@ -45,7 +45,7 @@ class KeyboardStreamState:
         self.config = config
         self.event_queue = Queue()
         self.pressed_keys = set()  # Track currently pressed keys
-        self.pressed_notes = {}  # key id -> (key_char, note, octave shift) of its press
+        self.pressed_notes = {}  # pressed key -> (key code, note, octave shift)
         self.active_modifiers = set()
         self.last_press_time = {}  # Track timing for velocity estimation
 
@@ -64,10 +64,18 @@ class KeyboardStreamState:
 
         return None
 
-    def _key_id(self, key, key_char: str):
-        """The key's code if it has one: the character of '1' is '!' once shift is down."""
+    def _get_released_key_char(self, key) -> Optional[str]:
+        """The character that the key had when it was pressed.
+
+        It can change with the modifiers ('1' and '!'), and so can the key's code on
+        some systems (X11), so look for the code first, then for the character.
+        """
         code = getattr(key, 'vk', None)
-        return key_char if code is None else code
+        if code is not None:
+            for key_char, (pressed_code, *_) in self.pressed_notes.items():
+                if pressed_code == code:
+                    return key_char
+        return self._get_key_char(key)
 
     def _is_modifier(self, key_char: str) -> bool:
         """Check if key is a modifier."""
@@ -148,9 +156,8 @@ class KeyboardStreamState:
         # Get MIDI note if mapped
         midi_note, octave_shift = self._note_and_octave_shift(key_char)
         if midi_note is not None:
-            self.pressed_notes[self._key_id(key, key_char)] = (
-                key_char, midi_note, octave_shift
-            )
+            code = getattr(key, 'vk', None)
+            self.pressed_notes[key_char] = code, midi_note, octave_shift
 
         velocity = self._calculate_velocity(key_char) if midi_note else 0
 
@@ -169,14 +176,9 @@ class KeyboardStreamState:
 
     def on_release(self, key):
         """Callback for key release events."""
-        key_char = self._get_key_char(key)
+        key_char = self._get_released_key_char(key)
         if not key_char:
             return
-
-        # Release the key and note that were pressed, whatever the modifiers are now
-        pressed = self.pressed_notes.pop(self._key_id(key, key_char), None)
-        if pressed:
-            key_char, midi_note, octave_shift = pressed
 
         # Remove from pressed keys
         self.pressed_keys.discard(key_char)
@@ -185,7 +187,10 @@ class KeyboardStreamState:
         if self._is_modifier(key_char):
             self.active_modifiers.discard(key_char)
 
-        if not pressed:
+        # Release the note that was pressed, whatever the modifiers are now
+        if key_char in self.pressed_notes:
+            _, midi_note, octave_shift = self.pressed_notes.pop(key_char)
+        else:
             midi_note, octave_shift = self._note_and_octave_shift(key_char)
 
         event = {

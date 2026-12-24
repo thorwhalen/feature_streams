@@ -152,6 +152,31 @@ def test_a_digit_is_released_as_another_character():
         assert (release["key"], release["midi_note"]) == ("1", 60)
 
 
+def test_a_letter_whose_code_changes_with_shift_is_released():
+    lower, upper = (SimpleNamespace(char=c, vk=ord(c)) for c in "aA")  # as on X11
+    state = KeyboardStreamState(KeyboardConfig())
+    for pressed, released, note in [(lower, upper, 60), (upper, lower, 72)]:
+        if pressed is upper:
+            state.on_press(Key("shift"))
+        state.on_press(pressed)
+        press = [state.event_queue.get_nowait() for _ in range(state.event_queue.qsize())][-1]
+        (state.on_release if pressed is upper else state.on_press)(Key("shift"))
+        state.on_release(released)
+        _, release = [state.event_queue.get_nowait() for _ in range(2)]
+        assert (press["midi_note"], release["midi_note"]) == (note, note)
+        state.on_release(Key("shift"))
+        state.event_queue.get_nowait()
+    assert not state.pressed_notes and not state.pressed_keys
+
+
+def test_a_key_released_without_a_character():
+    state = KeyboardStreamState(KeyboardConfig())
+    state.on_press(SimpleNamespace(char="1", vk=18))
+    state.on_release(SimpleNamespace(char=None, vk=18))
+    _, release = [state.event_queue.get_nowait() for _ in range(2)]
+    assert (release["event_type"], release["midi_note"]) == ("release", 60)
+
+
 def test_release_of_a_key_that_was_not_seen_pressed():
     (event,) = _key_events(("release", "s"))
     assert (event["midi_note"], event["octave_shift"]) == (62, 0)
@@ -188,6 +213,29 @@ def test_merge_latest_does_not_wait_for_silent_streams():
     assert [item["i"] for item in items] == list(range(60))
     assert duration < 3  # waiting 10 ms for each silent stream at each item takes 5.4 s
     assert list(islice(merged, 1)) == []  # the merged stream ends
+
+
+def test_merge_latest_keeps_the_items_of_a_slow_stream():
+    stop = Event()
+
+    def fast():
+        while not stop.is_set():
+            util.time.sleep(0.001)
+            yield {"fast": True}
+
+    def slow():
+        for i in range(8):
+            util.time.sleep(0.02)
+            yield {"i": i}
+
+    items = []
+    merged = util.merge_streams(fast(), slow())
+    for item in islice(merged, 200):
+        util.time.sleep(0.01)  # a consumer that is slower than the fast stream
+        items.append(item)
+        if len(items) == 60:
+            stop.set()
+    assert [item["i"] for item in items if "i" in item] == list(range(8))
 
 
 def test_merge_combine_keeps_the_last_values():

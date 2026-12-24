@@ -358,14 +358,12 @@ def merge_streams(
         ...     # item contains fields from both streams
         ...     pass
     """
-    from threading import Thread
+    from threading import Semaphore, Thread
     from queue import Queue, Empty
 
     # Queue for each stream
     queues = [Queue(maxsize=10) for _ in streams]
-    if strategy == 'latest':
-        # One queue for all, so that no stream waits for another
-        queues = [Queue(maxsize=10 * len(streams))] * len(streams)
+    arrived = Semaphore(0)  # released for each item of any queue
     stop_event = Event()
 
     # Start thread for each stream
@@ -376,6 +374,7 @@ def merge_streams(
                     break
                 try:
                     queue.put(item, timeout=0.1)
+                    arrived.release()
                 except:
                     pass  # Queue full, drop item
         except:
@@ -388,28 +387,32 @@ def merge_streams(
         threads.append(thread)
 
     try:
+        # (the threads are looked at before the queues, so that no last item is missed)
+        while strategy == 'latest' and (
+            any(thread.is_alive() for thread in threads)
+            or any(not queue.empty() for queue in queues)
+        ):
+            arrived.acquire(timeout=0.01)
+            for queue in queues:
+                try:
+                    yield queue.get_nowait()
+                except Empty:
+                    pass
+
+        if strategy == 'latest':
+            return
+
         # Latest value from each stream
         latest_values = [None] * len(streams)
 
         while not stop_event.is_set():
-            # Checked before reading the queues, so that no last item is missed
-            all_ended = all(
-                queue.empty() and not thread.is_alive()
-                for queue, thread in zip(queues, threads)
-            )
-
             # Try to get from each queue
             for i, queue in enumerate(queues):
                 try:
                     item = queue.get(timeout=0.01)
                     latest_values[i] = item
                 except Empty:
-                    continue
-                if strategy == 'latest':
-                    yield item
-
-            if strategy == 'latest' and all_ended:
-                break
+                    pass
 
             # Emit merged result if we have at least one value
             if any(v is not None for v in latest_values):
