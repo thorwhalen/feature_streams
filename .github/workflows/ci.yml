@@ -79,6 +79,7 @@ jobs:
 
       - name: Report test results
         if: always()
+        shell: bash
         run: |
           if [ "${{ steps.test.outcome }}" == "failure" ]; then
             echo "::warning::Windows tests failed but workflow continues"
