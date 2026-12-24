@@ -1,0 +1,185 @@
+"""Tests of the streams, with generated signals and no device."""
+
+import importlib
+import json
+from itertools import cycle, islice, repeat
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from pynput.keyboard import Key
+
+import util
+from audio_input_stream import AudioInputConfig
+from audio_input_stream import core as audio_core
+from keyboard_stream.core import KeyboardConfig, KeyboardStreamState
+from network_stream import NetworkConfig
+from synth_stream.core import SynthConfig, SynthEngine, Waveform
+
+
+# ---- command lines ----
+
+
+@pytest.mark.parametrize("name", ["audio_input_stream", "trackpad_stream"])
+def test_command_line_records(name, tmp_path, monkeypatch):
+    main_module = importlib.import_module(f"{name}.__main__")
+    items = ({"i": i} for i in range(3))
+    monkeypatch.setattr(main_module, name, lambda config: items)
+    filepath = tmp_path / "recorded.jsonl"
+    monkeypatch.setattr("sys.argv", [name, "--record", str(filepath)])
+    main_module.main()
+    recorded = [json.loads(line) for line in filepath.read_text().splitlines()]
+    assert [item["i"] for item in recorded] == [0, 1, 2]
+
+
+# ---- synth ----
+
+
+def _played(waveform, n_blocks=4, frames=1000):
+    engine = SynthEngine(SynthConfig(sample_rate=44100, channels=1))
+    engine.waveform = waveform
+    engine.pitch_hz = engine.target_pitch_hz = 441.0  # 100 samples a cycle
+    engine.amplitude = engine.target_amplitude = 1.0
+    blocks = np.zeros((n_blocks, frames, 1))
+    for block in blocks:
+        engine._audio_callback(block, frames, None, None)
+    return blocks.ravel()
+
+
+@pytest.mark.parametrize("waveform", [Waveform.SAW, Waveform.TRIANGLE])
+def test_waveforms_stay_in_range_and_repeat(waveform):
+    samples = _played(waveform)
+    assert np.abs(samples).max() <= 1
+    assert samples.max() > 0.95 and samples.min() < -0.95
+    # half a sample off the jumps, so that rounding does not matter
+    middle = np.arange(25, 3900, 50)
+    np.testing.assert_allclose(samples[middle], samples[middle + 100], atol=1e-6)
+
+
+# ---- audio features ----
+
+
+class HopPitch:
+    """Like aubio.pitch: takes exactly hop_size samples at a time"""
+
+    def __init__(self, method, buf_size, hop_size, sample_rate):
+        self.hop_size = hop_size
+        self.taken = []
+
+    def set_unit(self, unit): ...
+    def set_silence(self, silence): ...
+
+    def __call__(self, samples):
+        if len(samples) != self.hop_size:
+            raise ValueError(f"input size of pitch should be {self.hop_size}")
+        self.taken.extend(samples)
+        return np.array([len(self.taken)], dtype="float32")
+
+    def get_confidence(self):
+        return 0.75
+
+
+@pytest.mark.parametrize("block_size, n_taken", [(2048, 2048), (1300, 1024)])
+def test_pitch_detector_takes_hops(monkeypatch, block_size, n_taken):
+    monkeypatch.setattr(audio_core, "AUBIO_AVAILABLE", True)
+    monkeypatch.setattr(
+        audio_core, "aubio", SimpleNamespace(pitch=HopPitch), raising=False
+    )
+    config = AudioInputConfig(block_size=block_size, hop_size=512)
+    extractor = audio_core.AudioFeatureExtractor(config)
+    block = np.sin(np.arange(block_size) / 10).astype("float32")
+    features = extractor.extract_features(block)
+    assert features["pitch_hz"] == n_taken
+    assert features["pitch_confidence"] == 0.75
+    np.testing.assert_array_equal(extractor.pitch_detector.taken, block[-n_taken:])
+
+
+def test_pitch_of_a_tone_with_aubio(monkeypatch):
+    monkeypatch.setattr(audio_core, "aubio", pytest.importorskip("aubio"), raising=False)
+    monkeypatch.setattr(audio_core, "AUBIO_AVAILABLE", True)
+    extractor = audio_core.AudioFeatureExtractor(AudioInputConfig())
+    tone = 0.5 * np.sin(2 * np.pi * 440 * np.arange(2048) / 44100)
+    assert extractor.extract_features(tone)["pitch_hz"] == pytest.approx(440, rel=0.01)
+
+
+# ---- keyboard ----
+
+
+def _key_events(*presses_and_releases):
+    state = KeyboardStreamState(KeyboardConfig())
+    for action, key in presses_and_releases:
+        key = SimpleNamespace(char=key) if len(key) == 1 else Key(key)
+        getattr(state, f"on_{action}")(key)
+        yield state.event_queue.get_nowait()
+
+
+@pytest.mark.parametrize("modifier, shift", [("shift", 1), ("ctrl", -1)])
+def test_the_pressed_note_is_released(modifier, shift):
+    note = 60 + 12 * shift
+    events = list(
+        _key_events(
+            ("press", modifier),
+            ("press", "a"),
+            ("release", modifier),
+            ("release", "a"),
+            ("press", "a"),
+            ("press", modifier),
+            ("release", "a"),
+        )
+    )
+    notes = [(e["event_type"], e["midi_note"], e["octave_shift"]) for e in events]
+    assert notes == [
+        ("press", None, shift),
+        ("press", note, shift),
+        ("release", None, 0),
+        ("release", note, shift),
+        ("press", 60, 0),
+        ("press", None, shift),
+        ("release", 60, 0),
+    ]
+
+
+def test_release_of_a_key_that_was_not_seen_pressed():
+    (event,) = _key_events(("release", "s"))
+    assert (event["midi_note"], event["octave_shift"]) == (62, 0)
+
+
+# ---- merge ----
+
+
+def test_merge_latest_emits_each_value_of_each_stream():
+    streams = [[{"stream": s, "i": i} for i in range(5)] for s in range(3)]
+    merged = list(islice(util.merge_streams(*map(iter, streams)), 100))
+    assert len(merged) == 15
+    for s, stream in enumerate(streams):
+        assert [item for item in merged if item["stream"] == s] == stream
+
+
+def test_merge_latest_with_a_silent_stream():
+    def silent():
+        yield {"stream": "silent"}
+        yield from iter(lambda: util.time.sleep(0.01), 0)
+
+    def ticks():
+        for i in range(5):
+            util.time.sleep(0.02)
+            yield {"i": i}
+
+    merged = util.merge_streams(ticks(), (x for x in silent() if x))
+    items = list(islice(merged, 6))
+    merged.close()
+    assert [item["i"] for item in items if "i" in item] == [0, 1, 2, 3, 4]
+
+
+def test_merge_combine_keeps_the_last_values():
+    merged = util.merge_streams(repeat({"a": 1}), cycle([{"b": 2}]), strategy="combine")
+    item = next(item for item in islice(merged, 100) if "b" in item)
+    merged.close()
+    assert (item["a"], item["b"]) == (1, 2)
+
+
+# ---- network ----
+
+
+def test_the_default_host_is_this_machine():
+    assert NetworkConfig().host == "127.0.0.1"

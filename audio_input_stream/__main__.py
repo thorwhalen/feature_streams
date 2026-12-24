@@ -11,7 +11,7 @@ Usage:
 import argparse
 import sys
 from . import audio_input_stream, AudioInputConfig, list_audio_devices
-from ..util import record_stream
+from util import record_stream
 
 
 def main():

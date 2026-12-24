@@ -45,6 +45,7 @@ class KeyboardStreamState:
         self.config = config
         self.event_queue = Queue()
         self.pressed_keys = set()  # Track currently pressed keys
+        self.pressed_notes = {}  # (note, octave shift) of each pressed key that has one
         self.active_modifiers = set()
         self.last_press_time = {}  # Track timing for velocity estimation
 
@@ -114,6 +115,15 @@ class KeyboardStreamState:
             return -12  # One octave down
         return 0
 
+    def _note_and_octave_shift(self, key_char: str) -> tuple:
+        """MIDI note of the key (None if not mapped) and shift, with the active modifiers."""
+        octave_shift = self._get_octave_shift()
+        midi_note = self.config.key_to_note.get(key_char)
+        if midi_note is not None:
+            # Clamp to valid MIDI range
+            midi_note = max(0, min(127, midi_note + octave_shift))
+        return midi_note, octave_shift
+
     def on_press(self, key):
         """Callback for key press events."""
         key_char = self._get_key_char(key)
@@ -131,12 +141,9 @@ class KeyboardStreamState:
         self.pressed_keys.add(key_char)
 
         # Get MIDI note if mapped
-        midi_note = self.config.key_to_note.get(key_char)
+        midi_note, octave_shift = self._note_and_octave_shift(key_char)
         if midi_note is not None:
-            octave_shift = self._get_octave_shift()
-            midi_note += octave_shift
-            # Clamp to valid MIDI range
-            midi_note = max(0, min(127, midi_note))
+            self.pressed_notes[key_char] = midi_note, octave_shift
 
         velocity = self._calculate_velocity(key_char) if midi_note else 0
 
@@ -148,7 +155,7 @@ class KeyboardStreamState:
             'midi_velocity': velocity,
             'is_modifier': self._is_modifier(key_char),
             'active_modifiers': list(self.active_modifiers),
-            'octave_shift': self._get_octave_shift() // 12,  # Convert to octave count
+            'octave_shift': octave_shift // 12,  # Convert to octave count
         }
 
         self.event_queue.put(event)
@@ -166,12 +173,11 @@ class KeyboardStreamState:
         if self._is_modifier(key_char):
             self.active_modifiers.discard(key_char)
 
-        # Get MIDI note if mapped
-        midi_note = self.config.key_to_note.get(key_char)
-        if midi_note is not None:
-            octave_shift = self._get_octave_shift()
-            midi_note += octave_shift
-            midi_note = max(0, min(127, midi_note))
+        # Release the note that was pressed, whatever the modifiers are now
+        if key_char in self.pressed_notes:
+            midi_note, octave_shift = self.pressed_notes.pop(key_char)
+        else:
+            midi_note, octave_shift = self._note_and_octave_shift(key_char)
 
         event = {
             'timestamp': timestamp(),
@@ -181,7 +187,7 @@ class KeyboardStreamState:
             'midi_velocity': 0,  # Release has zero velocity
             'is_modifier': self._is_modifier(key_char),
             'active_modifiers': list(self.active_modifiers),
-            'octave_shift': self._get_octave_shift() // 12,
+            'octave_shift': octave_shift // 12,
         }
 
         self.event_queue.put(event)

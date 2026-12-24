@@ -344,7 +344,7 @@ def merge_streams(
     Args:
         *streams: Variable number of stream iterators
         strategy: Merge strategy ('latest', 'combine')
-            - 'latest': Emit latest value from each stream
+            - 'latest': Emit each value when it arrives, until all streams end
             - 'combine': Combine all stream dicts into one
 
     Yields:
@@ -388,23 +388,28 @@ def merge_streams(
         latest_values = [None] * len(streams)
 
         while not stop_event.is_set():
+            # Checked before reading the queues, so that no last item is missed
+            all_ended = all(
+                queue.empty() and not thread.is_alive()
+                for queue, thread in zip(queues, threads)
+            )
+
             # Try to get from each queue
             for i, queue in enumerate(queues):
                 try:
                     item = queue.get(timeout=0.01)
                     latest_values[i] = item
                 except Empty:
-                    pass
+                    continue
+                if strategy == 'latest':
+                    yield item
+
+            if strategy == 'latest' and all_ended:
+                break
 
             # Emit merged result if we have at least one value
             if any(v is not None for v in latest_values):
-                if strategy == 'latest':
-                    # Yield the most recent update
-                    for v in reversed(latest_values):
-                        if v is not None:
-                            yield v
-                            break
-                elif strategy == 'combine':
+                if strategy == 'combine':
                     # Combine all dicts
                     merged = {'timestamp': timestamp()}
                     for v in latest_values:
