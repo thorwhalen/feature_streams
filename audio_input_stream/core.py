@@ -118,8 +118,7 @@ class AudioFeatureExtractor:
     def _detect_pitch_aubio(self, audio_block: np.ndarray) -> tuple:
         """Detect pitch using aubio, which takes hop_size samples at a time.
 
-        The result is for the last block_size samples. If the block is not a whole
-        number of hops, its first samples are left out.
+        If the block is not a whole number of hops, its first samples are left out.
         """
         hop_size = self.config.hop_size
         samples = audio_block.astype(np.float32)

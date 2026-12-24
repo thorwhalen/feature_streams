@@ -3,6 +3,7 @@
 import importlib
 import json
 from itertools import cycle, islice, repeat
+from threading import Event
 from types import SimpleNamespace
 
 import numpy as np
@@ -139,6 +140,18 @@ def test_the_pressed_note_is_released(modifier, shift):
     ]
 
 
+def test_a_digit_is_released_as_another_character():
+    state = KeyboardStreamState(KeyboardConfig())
+    for _ in range(2):
+        state.on_press(SimpleNamespace(char="1", vk=18))
+        state.on_press(Key("shift"))
+        state.on_release(SimpleNamespace(char="!", vk=18))
+        state.on_release(Key("shift"))
+        press, _, release, _ = [state.event_queue.get_nowait() for _ in range(4)]
+        assert (press["event_type"], press["key"], press["midi_note"]) == ("press", "1", 60)
+        assert (release["key"], release["midi_note"]) == ("1", 60)
+
+
 def test_release_of_a_key_that_was_not_seen_pressed():
     (event,) = _key_events(("release", "s"))
     assert (event["midi_note"], event["octave_shift"]) == (62, 0)
@@ -155,20 +168,26 @@ def test_merge_latest_emits_each_value_of_each_stream():
         assert [item for item in merged if item["stream"] == s] == stream
 
 
-def test_merge_latest_with_a_silent_stream():
+def test_merge_latest_does_not_wait_for_silent_streams():
+    stop = Event()
+
     def silent():
-        yield {"stream": "silent"}
-        yield from iter(lambda: util.time.sleep(0.01), 0)
+        stop.wait(10)
+        yield from ()
 
     def ticks():
-        for i in range(5):
-            util.time.sleep(0.02)
+        for i in range(60):
+            util.time.sleep(0.004)
             yield {"i": i}
 
-    merged = util.merge_streams(ticks(), (x for x in silent() if x))
-    items = list(islice(merged, 6))
-    merged.close()
-    assert [item["i"] for item in items if "i" in item] == [0, 1, 2, 3, 4]
+    start = util.time.monotonic()
+    merged = util.merge_streams(ticks(), *(silent() for _ in range(9)))
+    items = list(islice(merged, 60))
+    duration = util.time.monotonic() - start
+    stop.set()
+    assert [item["i"] for item in items] == list(range(60))
+    assert duration < 3  # waiting 10 ms for each silent stream at each item takes 5.4 s
+    assert list(islice(merged, 1)) == []  # the merged stream ends
 
 
 def test_merge_combine_keeps_the_last_values():

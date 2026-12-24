@@ -345,6 +345,7 @@ def merge_streams(
         *streams: Variable number of stream iterators
         strategy: Merge strategy ('latest', 'combine')
             - 'latest': Emit each value when it arrives, until all streams end
+              (values are dropped while the consumer is too slow to take them)
             - 'combine': Combine all stream dicts into one
 
     Yields:
@@ -362,6 +363,9 @@ def merge_streams(
 
     # Queue for each stream
     queues = [Queue(maxsize=10) for _ in streams]
+    if strategy == 'latest':
+        # One queue for all, so that no stream waits for another
+        queues = [Queue(maxsize=10 * len(streams))] * len(streams)
     stop_event = Event()
 
     # Start thread for each stream
